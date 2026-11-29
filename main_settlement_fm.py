@@ -344,7 +344,7 @@ print(f"--- 任務啟動: {now} ---")
 if now.weekday() >= 5:
     print(f"ℹ️ 今日為 {now.strftime('%A')} (週末)，程式停止執行(Manual: 將使用最近交易日資料繪圖)。")
 # --- mark掉如果需要假日手動執行程式
-    #sys.exit()
+    sys.exit()
 
 # --- Shioaji API 操作 (加入 retry) ---
 @retry(max_retries=3, delay=5, backoff=2, exceptions=SJ_RETRY_EXCEPTIONS)
