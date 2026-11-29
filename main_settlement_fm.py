@@ -1,9 +1,16 @@
-##### Shioaji 權勢策略_台指期 1119 fix TimeoutError (retry機制)
+##### Shioaji 權勢策略_台指期 1129 加入日夜盤開盤多空球判斷
 import shioaji as sj
 import pandas as pd
 import numpy as np
 import matplotlib.pyplot as plt
 from matplotlib.patches import Rectangle
+
+# --- 設定 Matplotlib 中文字體 (避免圖表中文顯示為方框) ---
+plt.rcParams['font.sans-serif'] = [
+    'Heiti TC', 'Hiragino Sans TC', 'Arial Unicode MS', 'PingFang TC',
+    'Noto Sans CJK TC', 'Microsoft JhengHei', 'SimHei', 'DejaVu Sans'
+]
+plt.rcParams['axes.unicode_minus'] = False
 from datetime import datetime, timedelta, time, date
 import requests
 import os
@@ -19,8 +26,26 @@ _SJ_TIMEOUT = getattr(sj.error, 'TimeoutError',
 SJ_RETRY_EXCEPTIONS = (_SJ_TIMEOUT, ConnectionError, TimeoutError, OSError)
 
 # ==========================================
-# --- 核心邏輯設定區 (建議由環境變數讀取) ---
+# --- 核心邏輯設定區 (自動載入同目錄 .env，系統環境變數優先) ---
 # ==========================================
+def _load_local_env():
+    """從同目錄 .env 載入環境變數 (不覆蓋已存在的系統環境變數)"""
+    env_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
+    if not os.path.isfile(env_path):
+        return
+    with open(env_path, "r", encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, val = line.split("=", 1)
+            key = key.strip()
+            val = val.strip().strip('"').strip("'")
+            if key:
+                os.environ.setdefault(key, val)
+
+_load_local_env()
+
 DISCORD_WEBHOOK_URL = os.getenv("DISCORD_WEBHOOK", "你的_DISCORD_WEBHOOK_URL")
 TG_TOKEN = os.getenv("TG_TOKEN", "你的_TG_TOKEN")
 TG_CHAT_ID = os.getenv("TG_CHAT_ID", "你的_TG_CHAT_ID")
@@ -231,16 +256,95 @@ def send_telegram_with_photo_url(token, chat_id, message, photo_url):
         print(f"❌ Telegram 發送失敗: {e}")
         return None
 
+def detect_gap_ball(df_1min, now_dt):
+    """
+    偵測開盤跳空球:
+    日盤/夜盤開盤第一根 K 棒 vs 連續盤前一根 K 棒
+    - 第一根 Low > 前一根 High → 多球 (跳空上漲)
+    - 第一根 High < 前一根 Low → 空球 (跳空下跌)
+    - 其他 → 無球
+    返回: (ball_label, first_bar, prev_bar, last_121_df)
+    """
+    if df_1min.empty:
+        return "⚪無球", None, None, None
+
+    df = df_1min.sort_values('ts').reset_index(drop=True)
+    now_t = now_dt.time()
+    today = now_dt.date()
+
+    # 決定要找哪個盤的第一根 K 棒
+    wd_now = now_dt.weekday()
+    if wd_now >= 5:
+        # 週末 (週六=5, 週日=6): 找最近一個週五的夜盤 (15:01)
+        days_back = wd_now - 4  # 週六退1天, 週日退2天
+        last_friday = today - timedelta(days=days_back)
+        mask = ((df['ts'].dt.date == last_friday)
+                & (df['ts'].dt.time >= time(15, 1)))
+    elif time(8, 45) <= now_t <= time(15, 0):
+        # 日盤或收盤時段: 找今天日盤 08:45 的第一根
+        mask = ((df['ts'].dt.date == today)
+                & (df['ts'].dt.time >= time(8, 45))
+                & (df['ts'].dt.time <= time(13, 45)))
+    elif now_t >= time(15, 1):
+        # 夜盤 (當天 15:01 之後)
+        mask = ((df['ts'].dt.date == today)
+                & (df['ts'].dt.time >= time(15, 1)))
+    else:
+        # 凌晨 (00:00~08:44): 夜盤第一根在前一天 15:01
+        yesterday = today - timedelta(days=1)
+        wd = yesterday.weekday()
+        if wd == 6:      # 週日 → 退到週五
+            yesterday -= timedelta(days=2)
+        elif wd == 5:    # 週六 → 退到週五
+            yesterday -= timedelta(days=1)
+        mask = ((df['ts'].dt.date == yesterday)
+                & (df['ts'].dt.time >= time(15, 1)))
+
+    session_bars = df[mask]
+
+    # 備援機制 (例如國定假日): 若目標時段無資料，改找資料中最後一個盤別的開盤第一根 (前後間隔 > 30 分鐘)
+    if session_bars.empty:
+        gaps = df['ts'].diff() > pd.Timedelta(minutes=30)
+        if gaps.any():
+            last_open_pos = gaps[gaps].index[-1]
+            session_bars = df.iloc[last_open_pos:]
+
+    if session_bars.empty:
+        return "⚪無球", None, None, None
+
+    first_bar = session_bars.iloc[0]
+    first_bar_pos = session_bars.index[0]
+
+    if first_bar_pos == 0:
+        return "⚪無球", first_bar, None, None
+
+    prev_bar = df.iloc[first_bar_pos - 1]
+
+    # 取得第一根 + 前 120 根 (共最多 121 根)
+    start_pos = max(0, first_bar_pos - 120)
+    last_121 = df.iloc[start_pos:first_bar_pos + 1].copy()
+
+    # 判斷球
+    if first_bar['Low'] > prev_bar['High']:
+        ball = "🔴多球"
+    elif first_bar['High'] < prev_bar['Low']:
+        ball = "🟢空球"
+    else:
+        ball = "⚪無球"
+
+    return ball, first_bar, prev_bar, last_121
+
 # ==========================================
 # --- 主程式邏輯 ---
 # ==========================================
 now = datetime.now()
 print(f"--- 任務啟動: {now} ---")
 
-# --- 週末檢查 (週一=0, ..., 週五=4, 週六=5, 週日=6) ---
+# --- 週末檢查 (僅提示，改為抓取最近交易日資料，不強制停止) ---
 if now.weekday() >= 5:
-    print(f"⚠️ 今日為 {now.strftime('%A')} (週末)，程式停止執行。")
-    sys.exit()
+    print(f"ℹ️ 今日為 {now.strftime('%A')} (週末)，程式停止執行(Manual: 將使用最近交易日資料繪圖)。")
+# --- mark掉如果需要假日手動執行程式
+    #sys.exit()
 
 # --- Shioaji API 操作 (加入 retry) ---
 @retry(max_retries=3, delay=5, backoff=2, exceptions=SJ_RETRY_EXCEPTIONS)
@@ -321,7 +425,7 @@ try:
 
     # 2. 當日 K 棒: 使用 Shioaji API (含 retry)
     print("正在從 Shioaji 抓取當日資料...")
-    start_date = (now - timedelta(days=3)).strftime('%Y-%m-%d')
+    start_date = (now - timedelta(days=7)).strftime('%Y-%m-%d')
     end_date = now.strftime('%Y-%m-%d')
     contract = api.Contracts.Futures.TXF.TXFR1
     kbars = sj_fetch_kbars(api, contract, start=start_date, end=end_date)
@@ -330,6 +434,10 @@ try:
     if not df_sj_raw.empty:
         df_sj_raw['ts'] = pd.to_datetime(df_sj_raw['ts'])
         df_sj_raw['trading_date'] = df_sj_raw['ts'].apply(get_trading_date)
+
+        # --- 跳空球偵測 (1 分 K 資料) ---
+        ball_label, gap_first_bar, gap_prev_bar, kbar_121 = detect_gap_ball(df_sj_raw, now)
+
         last_trading_date = df_sj_raw['trading_date'].max()
 
         # 雙重過濾
@@ -364,6 +472,7 @@ try:
         df_sj_daily['date'] = pd.to_datetime(df_sj_daily['date'])
     else:
         df_sj_daily = pd.DataFrame()
+        ball_label, gap_first_bar, gap_prev_bar, kbar_121 = "⚪無球", None, None, None
 
     # 合併資料
     df = pd.concat([df_fm, df_sj_daily], ignore_index=True)
@@ -585,13 +694,15 @@ try:
         up_msg = "\n".join([f"{i+1}. {l['desc']}: `{l['price']:.0f}`" for i, l in enumerate(up_levels)])
         down_msg = "\n".join([f"{i+1}. {l['desc']}: `{l['price']:.0f}`" for i, l in enumerate(down_levels)])
 
-        # --- 報告標題判斷 ---
-        if time(8, 45) <= now_time <= time(13, 45):
-            report_title = "台指期權勢策略(日盤開盤)"
+        # --- 報告標題判斷 (日盤/夜盤開盤才加跳空球) ---
+        if now.weekday() >= 5:
+            report_title = f"台指期權勢策略(夜盤) {ball_label}"
+        elif time(8, 45) <= now_time <= time(13, 45):
+            report_title = f"台指期權勢策略(日盤) {ball_label}"
         elif time(13, 46) <= now_time <= time(15, 0):
             report_title = "台指期權勢策略(收盤)"
         else:
-            report_title = "台指期權勢策略(夜盤開盤)"
+            report_title = f"台指期權勢策略(夜盤) {ball_label}"
 
         # Telegram 訊息
         message = (f"📊 *{report_title}*\n"
@@ -608,8 +719,77 @@ try:
 
         if option_oi_msg:
             message += f"\n\n🎯 *外資買權/賣權未平倉*:\n{option_oi_msg}"
-        
+
         send_telegram_with_photo_url(TG_TOKEN, TG_CHAT_ID, message, public_img_url)
+
+        # --- 開盤第一根 K 棒 + 過去 120 根 1K 圖表 (平日收盤時段不發送) ---
+        is_close_session = (now.weekday() < 5) and (time(13, 46) <= now_time <= time(15, 0))
+        if (gap_first_bar is not None
+                and kbar_121 is not None
+                and not is_close_session):
+            print("繪製 1 分 K 圖表中...")
+            fig_1k, (ax_1k_main, ax_1k_vol) = plt.subplots(
+                2, 1, figsize=(15, 8), sharex=True,
+                gridspec_kw={'height_ratios': [3, 1]})
+            kbar_plot = kbar_121.reset_index(drop=True)
+            x_1k = np.arange(len(kbar_plot))
+
+            # K 線繪製
+            for idx in x_1k:
+                row = kbar_plot.iloc[idx]
+                color = 'red' if row['Close'] >= row['Open'] else 'green'
+                ax_1k_main.vlines(idx, row['Low'], row['High'], color=color)
+                body_h = abs(row['Close'] - row['Open']) or 1
+                ax_1k_main.add_patch(Rectangle(
+                    (idx - 0.3, min(row['Open'], row['Close'])),
+                    0.6, body_h, color=color))
+
+            # 標記開盤第一根 K 棒位置 (藍色虛線)
+            chart_ball = ball_label.lstrip("🟢🔴⚪")
+            last_idx = len(kbar_plot) - 1
+            ax_1k_main.axvline(x=last_idx, color='blue', linestyle='--', alpha=0.6, lw=1.5)
+            ax_1k_main.text(last_idx, kbar_plot.iloc[last_idx]['High'],
+                            f"開盤 {chart_ball} ", color='blue', fontsize=11,
+                            fontweight='bold', va='bottom', ha='right')
+
+            # 成交量
+            vol_colors = ['red' if kbar_plot.iloc[i]['Close'] >= kbar_plot.iloc[i]['Open']
+                          else 'green' for i in x_1k]
+            ax_1k_vol.bar(x_1k, kbar_plot['Volume'], color=vol_colors, alpha=0.5)
+
+            # 標題
+            fb_time = pd.to_datetime(gap_first_bar['ts']).strftime('%Y-%m-%d %H:%M')
+            ax_1k_main.set_title(
+                f"TX 1-Min K-Line | Opening: {fb_time} | {chart_ball}",
+                fontsize=14)
+            ax_1k_main.grid(alpha=0.2)
+            ax_1k_vol.set_ylabel('Volume')
+
+            # X 軸標籤
+            step_1k = max(1, len(kbar_plot) // 10)
+            ax_1k_vol.set_xticks(x_1k[::step_1k])
+            ax_1k_vol.set_xticklabels(
+                kbar_plot['ts'].dt.strftime('%H:%M').iloc[::step_1k], rotation=45)
+
+            plt.tight_layout()
+
+            # 儲存至記憶體並上傳
+            img_buffer_1k = io.BytesIO()
+            plt.savefig(img_buffer_1k, format='png', bbox_inches='tight')
+            plt.close(fig_1k)
+            img_buffer_1k.seek(0)
+
+            print("正在上傳 1 分 K 圖表至 Discord...")
+            img_url_1k = upload_memory_to_discord(
+                DISCORD_WEBHOOK_URL, img_buffer_1k, filename="tx_1min_kbar.png")
+            if img_url_1k:
+                requests.post(
+                    f"https://api.telegram.org/bot{TG_TOKEN}/sendPhoto",
+                    data={"chat_id": TG_CHAT_ID, "photo": img_url_1k})
+                print("✅ 1 分 K 圖表發送完畢。")
+            else:
+                print("⚠️ 1 分 K 圖表上傳失敗。")
+            img_buffer_1k.close()
         print("✅ Telegram 報告發送完畢。")
     else:
         print("❌ 圖片上傳失敗，停止發送 Telegram。")
