@@ -1,16 +1,9 @@
-##### Shioaji 權勢策略_台指期 1129 加入日夜盤開盤多空球判斷
+##### Shioaji 權勢策略_台指期 1203 加入日夜盤開盤多空襲判斷
 import shioaji as sj
 import pandas as pd
 import numpy as np
 import matplotlib.pyplot as plt
 from matplotlib.patches import Rectangle
-
-# --- 設定 Matplotlib 中文字體 (避免圖表中文顯示為方框) ---
-plt.rcParams['font.sans-serif'] = [
-    'Heiti TC', 'Hiragino Sans TC', 'Arial Unicode MS', 'PingFang TC',
-    'Noto Sans CJK TC', 'Microsoft JhengHei', 'SimHei', 'DejaVu Sans'
-]
-plt.rcParams['axes.unicode_minus'] = False
 from datetime import datetime, timedelta, time, date
 import requests
 import os
@@ -266,7 +259,7 @@ def detect_gap_ball(df_1min, now_dt):
     返回: (ball_label, first_bar, prev_bar, last_121_df)
     """
     if df_1min.empty:
-        return "⚪無球", None, None, None
+        return "⚪無襲", None, None, None
 
     df = df_1min.sort_values('ts').reset_index(drop=True)
     now_t = now_dt.time()
@@ -310,13 +303,13 @@ def detect_gap_ball(df_1min, now_dt):
             session_bars = df.iloc[last_open_pos:]
 
     if session_bars.empty:
-        return "⚪無球", None, None, None
+        return "⚪無襲", None, None, None
 
     first_bar = session_bars.iloc[0]
     first_bar_pos = session_bars.index[0]
 
     if first_bar_pos == 0:
-        return "⚪無球", first_bar, None, None
+        return "⚪無襲", first_bar, None, None
 
     prev_bar = df.iloc[first_bar_pos - 1]
 
@@ -326,11 +319,11 @@ def detect_gap_ball(df_1min, now_dt):
 
     # 判斷球
     if first_bar['Low'] > prev_bar['High']:
-        ball = "🔴多球"
+        ball = "🔴多襲"
     elif first_bar['High'] < prev_bar['Low']:
-        ball = "🟢空球"
+        ball = "🟢空襲"
     else:
-        ball = "⚪無球"
+        ball = "⚪無襲"
 
     return ball, first_bar, prev_bar, last_121
 
@@ -748,9 +741,9 @@ try:
             chart_ball = ball_label.lstrip("🟢🔴⚪")
             last_idx = len(kbar_plot) - 1
             ax_1k_main.axvline(x=last_idx, color='blue', linestyle='--', alpha=0.6, lw=1.5)
-            ax_1k_main.text(last_idx, kbar_plot.iloc[last_idx]['High'],
-                            f"開盤 {chart_ball} ", color='blue', fontsize=11,
-                            fontweight='bold', va='bottom', ha='right')
+            # ax_1k_main.text(last_idx, kbar_plot.iloc[last_idx]['High'],
+            #                 f"開盤 {chart_ball} ", color='blue', fontsize=11,
+            #                 fontweight='bold', va='bottom', ha='right')
 
             # 成交量
             vol_colors = ['red' if kbar_plot.iloc[i]['Close'] >= kbar_plot.iloc[i]['Open']
@@ -760,7 +753,7 @@ try:
             # 標題
             fb_time = pd.to_datetime(gap_first_bar['ts']).strftime('%Y-%m-%d %H:%M')
             ax_1k_main.set_title(
-                f"TX 1-Min K-Line | Opening: {fb_time} | {chart_ball}",
+                f"TX 1-Min K-Line | Opening: {fb_time}",
                 fontsize=14)
             ax_1k_main.grid(alpha=0.2)
             ax_1k_vol.set_ylabel('Volume')
