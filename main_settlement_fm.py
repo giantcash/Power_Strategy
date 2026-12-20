@@ -1,4 +1,4 @@
-##### Shioaji 權勢策略_台指期 1220 1分K圖移到Telegram 訊息最前面
+##### Shioaji 權勢策略_台指期 1220 加入前日振幅
 import shioaji as sj
 import pandas as pd
 import numpy as np
@@ -697,6 +697,18 @@ try:
         else:
             report_title = f"台指期權勢策略(夜盤) {ball_label}"
 
+        # --- 平日收盤時段判斷 (13:46~15:00) ---
+        is_close_session = (now.weekday() < 5) and (time(13, 46) <= now_time <= time(15, 0))
+
+        # --- 前日振幅 (日盤/夜盤開盤才加入，平日收盤時段不顯示) ---
+        prev_range_line = ""
+        if not is_close_session and len(df) >= 2:
+            prev_day = df.iloc[-2]
+            prev_low = prev_day['min']
+            prev_high = prev_day['max']
+            prev_range = prev_high - prev_low
+            prev_range_line = f"前日振幅：`{prev_low:.0f}~{prev_high:.0f}({prev_range:.0f})`\n"
+
         # Telegram 訊息
         message = (f"📊 *{report_title}*\n"
                    f"📅 日期：`{last['date'].strftime('%Y-%m-%d')}`\n"
@@ -707,6 +719,7 @@ try:
                    f"🧪 RSI3/6： `{last['RSI3'].round(2)} / {last['RSI6'].round(2)}`\n"
                    f"📊 差值(3-6)： `{ (last['RSI3'] - last['RSI6']):.2f}`\n"
                    f"🚦 狀態：{last['Message']}\n\n"
+                   f"{prev_range_line}\n\n"
                    f"📈 *向上5關卡*:\n{up_msg}\n\n"
                    f"📉 *向下5關卡*:\n{down_msg}")
 
@@ -714,7 +727,6 @@ try:
             message += f"\n\n🎯 *外資買權/賣權未平倉*:\n{option_oi_msg}"
 
         # --- 1. 開盤第一根 K 棒 + 過去 120 根 1K 圖表 (平日收盤時段不發送) ---
-        is_close_session = (now.weekday() < 5) and (time(13, 46) <= now_time <= time(15, 0))
         if (gap_first_bar is not None
                 and kbar_121 is not None
                 and not is_close_session):
