@@ -1,4 +1,4 @@
-##### Shioaji 權勢策略_台指期 1203 加入日夜盤開盤多空襲判斷
+##### Shioaji 權勢策略_台指期 1220 1分K圖移到Telegram 訊息最前面
 import shioaji as sj
 import pandas as pd
 import numpy as np
@@ -713,9 +713,7 @@ try:
         if option_oi_msg:
             message += f"\n\n🎯 *外資買權/賣權未平倉*:\n{option_oi_msg}"
 
-        send_telegram_with_photo_url(TG_TOKEN, TG_CHAT_ID, message, public_img_url)
-
-        # --- 開盤第一根 K 棒 + 過去 120 根 1K 圖表 (平日收盤時段不發送) ---
+        # --- 1. 開盤第一根 K 棒 + 過去 120 根 1K 圖表 (平日收盤時段不發送) ---
         is_close_session = (now.weekday() < 5) and (time(13, 46) <= now_time <= time(15, 0))
         if (gap_first_bar is not None
                 and kbar_121 is not None
@@ -783,6 +781,9 @@ try:
             else:
                 print("⚠️ 1 分 K 圖表上傳失敗。")
             img_buffer_1k.close()
+
+        # --- 2. 發送大盤圖與 Telegram 文字訊息 ---
+        send_telegram_with_photo_url(TG_TOKEN, TG_CHAT_ID, message, public_img_url)
         print("✅ Telegram 報告發送完畢。")
     else:
         print("❌ 圖片上傳失敗，停止發送 Telegram。")
